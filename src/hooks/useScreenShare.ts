@@ -1,3 +1,4 @@
+import mqtt, { type MqttClient } from 'mqtt';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 export type ShareMode = 'home' | 'host' | 'viewer';
@@ -19,16 +20,50 @@ interface PeerEntry {
   state: RTCPeerConnectionState;
 }
 
+const MQTT_BROKERS = [
+  'wss://broker.hivemq.com:8884/mqtt',
+  'wss://broker.emqx.io:8084/mqtt',
+];
+
+const TOPIC_PREFIX = 'screenbridge/live/v1';
+
 const RTC_CONFIG: RTCConfiguration = {
   iceServers: [
     { urls: 'stun:stun.l.google.com:19302' },
     { urls: 'stun:stun1.l.google.com:19302' },
     { urls: 'stun:stun2.l.google.com:19302' },
+    { urls: 'stun:stun3.l.google.com:19302' },
+    { urls: 'stun:stun4.l.google.com:19302' },
     { urls: 'stun:stun.cloudflare.com:3478' },
-    { urls: 'stun:stun.services.mozilla.com' },
   ],
   iceCandidatePoolSize: 4,
 };
+
+function randomId(length = 8): string {
+  const chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
+  let out = '';
+  const bytes = new Uint8Array(length);
+  if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+    crypto.getRandomValues(bytes);
+    for (let i = 0; i < length; i++) {
+      out += chars[bytes[i] % chars.length];
+    }
+  } else {
+    for (let i = 0; i < length; i++) {
+      out += chars[Math.floor(Math.random() * chars.length)];
+    }
+  }
+  return out;
+}
+
+function generateRoomCode(): string {
+  if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+    const arr = new Uint32Array(1);
+    crypto.getRandomValues(arr);
+    return (100000 + (arr[0] % 900000)).toString();
+  }
+  return Math.floor(100000 + Math.random() * 900000).toString();
+}
 
 function getVideoConstraints(preset: QualityPreset): MediaTrackConstraints {
   switch (preset) {
@@ -86,7 +121,7 @@ async function captureScreenStream(preset: QualityPreset): Promise<MediaStream> 
       throw err;
     }
 
-    // Many older Android phones throw when audio: true is requested with getDisplayMedia
+    // Older Android phones often reject audio: true on getDisplayMedia
     try {
       return await navigator.mediaDevices.getDisplayMedia({
         video,
@@ -97,7 +132,6 @@ async function captureScreenStream(preset: QualityPreset): Promise<MediaStream> 
       if (secondName === 'NotAllowedError' || secondName === 'AbortError') {
         throw secondErr;
       }
-      // Final fallback with minimal constraints for legacy WebRTC implementations
       return await navigator.mediaDevices.getDisplayMedia({
         video: true,
         audio: false,
@@ -106,9 +140,43 @@ async function captureScreenStream(preset: QualityPreset): Promise<MediaStream> 
   }
 }
 
-function getWsUrl(): string {
-  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  return `${protocol}//${window.location.host}/ws`;
+function connectSingleBroker(url: string): Promise<MqttClient> {
+  return new Promise((resolve, reject) => {
+    const client = mqtt.connect(url, {
+      clientId: `sb_${randomId(10)}`,
+      protocolVersion: 4,
+      keepalive: 30,
+      reconnectPeriod: 2500,
+      connectTimeout: 7000,
+      clean: true,
+    });
+
+    let settled = false;
+    const timer = window.setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        client.end(true);
+        reject(new Error(`Timeout connecting to ${url}`));
+      }
+    }, 7500);
+
+    client.once('connect', () => {
+      if (!settled) {
+        settled = true;
+        window.clearTimeout(timer);
+        resolve(client);
+      }
+    });
+
+    client.once('error', (err) => {
+      if (!settled) {
+        settled = true;
+        window.clearTimeout(timer);
+        client.end(true);
+        reject(err);
+      }
+    });
+  });
 }
 
 export function useScreenShare() {
@@ -121,17 +189,33 @@ export function useScreenShare() {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [quality, setQuality] = useState<QualityPreset>('auto');
 
-  const wsRef = useRef<WebSocket | null>(null);
-  const pingIntervalRef = useRef<number | null>(null);
+  const mqttRef = useRef<MqttClient | null>(null);
+  const mqttConnectingRef = useRef<Promise<MqttClient> | null>(null);
+  const activeTopicsRef = useRef<string[]>([]);
   const localStreamRef = useRef<MediaStream | null>(null);
   const hostPeersRef = useRef<Map<string, PeerEntry>>(new Map());
   const viewerPeerRef = useRef<PeerEntry | null>(null);
   const wakeLockRef = useRef<WakeLockSentinel | null>(null);
   const qualityRef = useRef<QualityPreset>('auto');
   const modeRef = useRef<ShareMode>('home');
+  const roomCodeRef = useRef<string>('');
+  const viewerIdRef = useRef<string>('');
+  const joinRetryTimerRef = useRef<number | null>(null);
+  const joinTimeoutTimerRef = useRef<number | null>(null);
 
   qualityRef.current = quality;
   modeRef.current = mode;
+
+  const clearJoinTimers = useCallback(() => {
+    if (joinRetryTimerRef.current !== null) {
+      window.clearTimeout(joinRetryTimerRef.current);
+      joinRetryTimerRef.current = null;
+    }
+    if (joinTimeoutTimerRef.current !== null) {
+      window.clearTimeout(joinTimeoutTimerRef.current);
+      joinTimeoutTimerRef.current = null;
+    }
+  }, []);
 
   const releaseWakeLock = useCallback(() => {
     if (wakeLockRef.current) {
@@ -155,6 +239,7 @@ export function useScreenShare() {
       try {
         entry.pc.onicecandidate = null;
         entry.pc.onconnectionstatechange = null;
+        entry.pc.oniceconnectionstatechange = null;
         entry.pc.close();
       } catch {
         // Ignore close errors
@@ -176,27 +261,47 @@ export function useScreenShare() {
     }
   }, []);
 
-  const closeSocket = useCallback(() => {
-    if (pingIntervalRef.current !== null) {
-      window.clearInterval(pingIntervalRef.current);
-      pingIntervalRef.current = null;
-    }
-    if (wsRef.current) {
-      try {
-        if (wsRef.current.readyState === WebSocket.OPEN) {
-          wsRef.current.send(JSON.stringify({ type: 'leave-room' }));
-        }
-        wsRef.current.onopen = null;
-        wsRef.current.onmessage = null;
-        wsRef.current.onerror = null;
-        wsRef.current.onclose = null;
-        wsRef.current.close();
-      } catch {
-        // Ignore close errors
-      }
-      wsRef.current = null;
+  const publishMqtt = useCallback((topic: string, data: Record<string, unknown>) => {
+    const client = mqttRef.current;
+    if (client && client.connected) {
+      client.publish(topic, JSON.stringify(data), { qos: 1 });
     }
   }, []);
+
+  const cleanupMqttSession = useCallback(() => {
+    clearJoinTimers();
+    const client = mqttRef.current;
+    const code = roomCodeRef.current;
+
+    if (client && client.connected && code) {
+      if (modeRef.current === 'host') {
+        client.publish(
+          `${TOPIC_PREFIX}/${code}/broadcast`,
+          JSON.stringify({ type: 'host-left' }),
+          { qos: 1 }
+        );
+      } else if (modeRef.current === 'viewer' && viewerIdRef.current) {
+        client.publish(
+          `${TOPIC_PREFIX}/${code}/host`,
+          JSON.stringify({ type: 'leave', viewerId: viewerIdRef.current }),
+          { qos: 1 }
+        );
+      }
+    }
+
+    if (client && activeTopicsRef.current.length > 0) {
+      try {
+        client.unsubscribe(activeTopicsRef.current);
+      } catch {
+        // Ignore unsubscribe error
+      }
+    }
+    activeTopicsRef.current = [];
+
+    if (client) {
+      client.removeAllListeners('message');
+    }
+  }, [clearJoinTimers]);
 
   const stopLocalTracks = useCallback(() => {
     if (localStreamRef.current) {
@@ -211,31 +316,76 @@ export function useScreenShare() {
 
   const stopAll = useCallback(
     (nextMode: ShareMode = 'home', nextStatus: ConnectionStatus = 'idle') => {
+      cleanupMqttSession();
       closeAllPeers();
-      closeSocket();
       stopLocalTracks();
       releaseWakeLock();
+      roomCodeRef.current = '';
+      viewerIdRef.current = '';
       setRemoteStream(null);
       setViewerCount(0);
       setRoomCode('');
       setStatus(nextStatus);
       setMode(nextMode);
     },
-    [closeAllPeers, closeSocket, releaseWakeLock, stopLocalTracks]
+    [cleanupMqttSession, closeAllPeers, releaseWakeLock, stopLocalTracks]
   );
 
-  const sendSignal = useCallback((payload: Record<string, unknown>, targetId?: string) => {
-    const ws = wsRef.current;
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(
-        JSON.stringify({
-          type: 'signal',
-          ...(targetId ? { targetId } : {}),
-          payload,
-        })
+  const ensureMqttClient = useCallback(async (): Promise<MqttClient> => {
+    if (mqttRef.current && mqttRef.current.connected) {
+      return mqttRef.current;
+    }
+
+    if (mqttConnectingRef.current) {
+      return mqttConnectingRef.current;
+    }
+
+    const promise = (async () => {
+      if (mqttRef.current) {
+        try {
+          mqttRef.current.end(true);
+        } catch {
+          // Ignore
+        }
+        mqttRef.current = null;
+      }
+
+      for (const brokerUrl of MQTT_BROKERS) {
+        try {
+          const client = await connectSingleBroker(brokerUrl);
+          mqttRef.current = client;
+          return client;
+        } catch {
+          // Try next public MQTT broker
+        }
+      }
+
+      throw new Error(
+        'Could not connect to public signaling network. Please check your internet connection. (Internet connection check karein — public signaling network se rabta nahi ho saka.)'
       );
+    })();
+
+    mqttConnectingRef.current = promise;
+    try {
+      return await promise;
+    } finally {
+      mqttConnectingRef.current = null;
     }
   }, []);
+
+  // Pre-warm public MQTT connection quietly on page load so status stays "Ready / Tayyar Hai"
+  // and starting/joining a room is instantaneous.
+  useEffect(() => {
+    ensureMqttClient().catch(() => {
+      // Silent pre-warm failure; active retry with error reporting runs on user action
+    });
+    return () => {
+      if (mqttRef.current) {
+        mqttRef.current.end(true);
+        mqttRef.current = null;
+      }
+    };
+  }, [ensureMqttClient]);
 
   const syncHostConnectionStatus = useCallback(() => {
     const entries = Array.from(hostPeersRef.current.values());
@@ -253,48 +403,18 @@ export function useScreenShare() {
     }
   }, []);
 
-  const connectWebSocket = useCallback((): Promise<WebSocket> => {
-    closeSocket();
-    return new Promise((resolve, reject) => {
-      const ws = new WebSocket(getWsUrl());
-      wsRef.current = ws;
-
-      const timeout = window.setTimeout(() => {
-        if (ws.readyState !== WebSocket.OPEN) {
-          ws.close();
-          reject(new Error('Connection timed out. Please check your internet. (Connection time out ho gaya.)'));
-        }
-      }, 10000);
-
-      ws.onopen = () => {
-        window.clearTimeout(timeout);
-        pingIntervalRef.current = window.setInterval(() => {
-          if (ws.readyState === WebSocket.OPEN) {
-            ws.send(JSON.stringify({ type: 'ping' }));
-          }
-        }, 20000);
-        resolve(ws);
-      };
-
-      ws.onerror = () => {
-        window.clearTimeout(timeout);
-        reject(new Error('Could not connect to signaling server. (Server se rabta nahi ho saka.)'));
-      };
-    });
-  }, [closeSocket]);
-
   const handleHostPeerJoin = useCallback(
-    async (viewerId: string) => {
+    async (code: string, viewerId: string) => {
       const stream = localStreamRef.current;
       if (!stream) return;
 
-      // Close existing connection for same viewerId if any
       const existing = hostPeersRef.current.get(viewerId);
       if (existing) {
         existing.pc.close();
         hostPeersRef.current.delete(viewerId);
       }
 
+      const viewerTopic = `${TOPIC_PREFIX}/${code}/viewer/${viewerId}`;
       const pc = new RTCPeerConnection(RTC_CONFIG);
       const entry: PeerEntry = { pc, pendingCandidates: [], state: 'connecting' };
       hostPeersRef.current.set(viewerId, entry);
@@ -324,7 +444,10 @@ export function useScreenShare() {
 
       pc.onicecandidate = (event) => {
         if (event.candidate) {
-          sendSignal({ candidate: event.candidate.toJSON() }, viewerId);
+          publishMqtt(viewerTopic, {
+            type: 'candidate',
+            candidate: event.candidate.toJSON(),
+          });
         }
       };
 
@@ -350,46 +473,84 @@ export function useScreenShare() {
         const offer = await pc.createOffer();
         await pc.setLocalDescription(offer);
         if (pc.localDescription) {
-          sendSignal({ sdp: pc.localDescription.toJSON() }, viewerId);
+          publishMqtt(viewerTopic, {
+            type: 'offer',
+            sdp: pc.localDescription.toJSON(),
+          });
         }
       } catch {
         hostPeersRef.current.delete(viewerId);
         syncHostConnectionStatus();
       }
     },
-    [sendSignal, syncHostConnectionStatus]
+    [publishMqtt, syncHostConnectionStatus]
   );
 
-  const handleHostSignal = useCallback(
-    async (fromId: string, payload: { sdp?: RTCSessionDescriptionInit; candidate?: RTCIceCandidateInit }) => {
-      const entry = hostPeersRef.current.get(fromId);
+  const handleHostMessage = useCallback(
+    async (code: string, msg: Record<string, unknown>) => {
+      const viewerId = typeof msg.viewerId === 'string' ? msg.viewerId : '';
+      if (!viewerId) return;
+
+      if (msg.type === 'join') {
+        await handleHostPeerJoin(code, viewerId);
+        return;
+      }
+
+      if (msg.type === 'leave') {
+        const peer = hostPeersRef.current.get(viewerId);
+        if (peer) {
+          peer.pc.close();
+          hostPeersRef.current.delete(viewerId);
+        }
+        syncHostConnectionStatus();
+        return;
+      }
+
+      const entry = hostPeersRef.current.get(viewerId);
       if (!entry) return;
 
       try {
-        if (payload.sdp) {
-          await entry.pc.setRemoteDescription(new RTCSessionDescription(payload.sdp));
+        if (msg.type === 'answer' && msg.sdp) {
+          await entry.pc.setRemoteDescription(
+            new RTCSessionDescription(msg.sdp as RTCSessionDescriptionInit)
+          );
           for (const candidate of entry.pendingCandidates) {
             await entry.pc.addIceCandidate(new RTCIceCandidate(candidate)).catch(() => {});
           }
           entry.pendingCandidates = [];
-        } else if (payload.candidate) {
+        } else if (msg.type === 'candidate' && msg.candidate) {
+          const candidate = msg.candidate as RTCIceCandidateInit;
           if (entry.pc.remoteDescription) {
-            await entry.pc.addIceCandidate(new RTCIceCandidate(payload.candidate));
+            await entry.pc.addIceCandidate(new RTCIceCandidate(candidate));
           } else {
-            entry.pendingCandidates.push(payload.candidate);
+            entry.pendingCandidates.push(candidate);
           }
         }
       } catch {
         // Ignore transient signaling race
       }
     },
-    []
+    [handleHostPeerJoin, syncHostConnectionStatus]
   );
 
-  const handleViewerSignal = useCallback(
-    async (payload: { sdp?: RTCSessionDescriptionInit; candidate?: RTCIceCandidateInit }) => {
+  const handleViewerMessage = useCallback(
+    async (code: string, viewerId: string, msg: Record<string, unknown>) => {
+      const hostTopic = `${TOPIC_PREFIX}/${code}/host`;
+
+      if (msg.type === 'host-left') {
+        clearJoinTimers();
+        closeAllPeers();
+        setRemoteStream(null);
+        setStatus('disconnected');
+        setErrorMessage(
+          'Mobile stopped sharing the screen. (Mobile se screen sharing band kar di gayi hai.)'
+        );
+        return;
+      }
+
       try {
-        if (payload.sdp && payload.sdp.type === 'offer') {
+        if (msg.type === 'offer' && msg.sdp) {
+          clearJoinTimers();
           if (viewerPeerRef.current) {
             viewerPeerRef.current.pc.close();
           }
@@ -412,7 +573,11 @@ export function useScreenShare() {
 
           pc.onicecandidate = (event) => {
             if (event.candidate) {
-              sendSignal({ candidate: event.candidate.toJSON() });
+              publishMqtt(hostTopic, {
+                type: 'candidate',
+                viewerId,
+                candidate: event.candidate.toJSON(),
+              });
             }
           };
 
@@ -434,7 +599,9 @@ export function useScreenShare() {
             }
           };
 
-          await pc.setRemoteDescription(new RTCSessionDescription(payload.sdp));
+          await pc.setRemoteDescription(
+            new RTCSessionDescription(msg.sdp as RTCSessionDescriptionInit)
+          );
           for (const candidate of entry.pendingCandidates) {
             await pc.addIceCandidate(new RTCIceCandidate(candidate)).catch(() => {});
           }
@@ -443,22 +610,29 @@ export function useScreenShare() {
           const answer = await pc.createAnswer();
           await pc.setLocalDescription(answer);
           if (pc.localDescription) {
-            sendSignal({ sdp: pc.localDescription.toJSON() });
+            publishMqtt(hostTopic, {
+              type: 'answer',
+              viewerId,
+              sdp: pc.localDescription.toJSON(),
+            });
           }
-        } else if (payload.candidate && viewerPeerRef.current) {
+        } else if (msg.type === 'candidate' && msg.candidate && viewerPeerRef.current) {
           const entry = viewerPeerRef.current;
+          const candidate = msg.candidate as RTCIceCandidateInit;
           if (entry.pc.remoteDescription) {
-            await entry.pc.addIceCandidate(new RTCIceCandidate(payload.candidate));
+            await entry.pc.addIceCandidate(new RTCIceCandidate(candidate));
           } else {
-            entry.pendingCandidates.push(payload.candidate);
+            entry.pendingCandidates.push(candidate);
           }
         }
       } catch {
-        setErrorMessage('WebRTC connection failed. Please try reconnecting. (Rabta toot gaya — dobara koshish karein.)');
+        setErrorMessage(
+          'WebRTC connection failed. Please try reconnecting. (Rabta toot gaya — dobara koshish karein.)'
+        );
         setStatus('error');
       }
     },
-    [sendSignal]
+    [clearJoinTimers, closeAllPeers, publishMqtt]
   );
 
   const startSharing = useCallback(
@@ -470,13 +644,14 @@ export function useScreenShare() {
       }
 
       setErrorMessage(null);
+      cleanupMqttSession();
       closeAllPeers();
-      closeSocket();
       stopLocalTracks();
       setMode('host');
       setStatus('starting');
 
       try {
+        // Must call getDisplayMedia immediately inside click gesture for Android Chrome
         const stream = await captureScreenStream(activeQuality);
         localStreamRef.current = stream;
         setLocalStream(stream);
@@ -489,42 +664,33 @@ export function useScreenShare() {
           };
         }
 
-        const ws = await connectWebSocket();
-        ws.onmessage = (event) => {
-          let msg: Record<string, unknown>;
+        const client = await ensureMqttClient();
+        const code = generateRoomCode();
+        const hostTopic = `${TOPIC_PREFIX}/${code}/host`;
+
+        roomCodeRef.current = code;
+        activeTopicsRef.current = [hostTopic];
+
+        client.removeAllListeners('message');
+        client.on('message', (topic, payload) => {
+          if (topic !== hostTopic) return;
           try {
-            msg = JSON.parse(event.data as string) as Record<string, unknown>;
+            const msg = JSON.parse(payload.toString()) as Record<string, unknown>;
+            void handleHostMessage(code, msg);
           } catch {
-            return;
+            // Ignore invalid JSON
           }
+        });
 
-          if (msg.type === 'room-created' && typeof msg.code === 'string') {
-            setRoomCode(msg.code);
-            setStatus('waiting');
-          } else if (msg.type === 'viewer-joined' && typeof msg.viewerId === 'string') {
-            void handleHostPeerJoin(msg.viewerId);
-          } else if (msg.type === 'viewer-left' && typeof msg.viewerId === 'string') {
-            const peer = hostPeersRef.current.get(msg.viewerId);
-            if (peer) {
-              peer.pc.close();
-              hostPeersRef.current.delete(msg.viewerId);
-            }
-            syncHostConnectionStatus();
-          } else if (msg.type === 'signal' && typeof msg.fromId === 'string' && msg.payload) {
-            void handleHostSignal(
-              msg.fromId,
-              msg.payload as { sdp?: RTCSessionDescriptionInit; candidate?: RTCIceCandidateInit }
-            );
-          }
-        };
+        await new Promise<void>((resolve, reject) => {
+          client.subscribe(hostTopic, { qos: 1 }, (err) => {
+            if (err) reject(err);
+            else resolve();
+          });
+        });
 
-        ws.onclose = () => {
-          if (modeRef.current === 'host' && localStreamRef.current) {
-            setStatus('disconnected');
-          }
-        };
-
-        ws.send(JSON.stringify({ type: 'create-room' }));
+        setRoomCode(code);
+        setStatus('waiting');
       } catch (err) {
         stopLocalTracks();
         releaseWakeLock();
@@ -547,16 +713,14 @@ export function useScreenShare() {
       }
     },
     [
+      cleanupMqttSession,
       closeAllPeers,
-      closeSocket,
-      connectWebSocket,
-      handleHostPeerJoin,
-      handleHostSignal,
+      ensureMqttClient,
+      handleHostMessage,
       releaseWakeLock,
       requestWakeLock,
       stopAll,
       stopLocalTracks,
-      syncHostConnectionStatus,
     ]
   );
 
@@ -569,8 +733,8 @@ export function useScreenShare() {
       }
 
       setErrorMessage(null);
+      cleanupMqttSession();
       closeAllPeers();
-      closeSocket();
       stopLocalTracks();
       setRemoteStream(null);
       setRoomCode(code);
@@ -579,61 +743,68 @@ export function useScreenShare() {
       void requestWakeLock();
 
       try {
-        const ws = await connectWebSocket();
-        ws.onmessage = (event) => {
-          let msg: Record<string, unknown>;
-          try {
-            msg = JSON.parse(event.data as string) as Record<string, unknown>;
-          } catch {
-            return;
-          }
+        const client = await ensureMqttClient();
+        const viewerId = `v_${randomId(10)}`;
+        const hostTopic = `${TOPIC_PREFIX}/${code}/host`;
+        const viewerTopic = `${TOPIC_PREFIX}/${code}/viewer/${viewerId}`;
+        const broadcastTopic = `${TOPIC_PREFIX}/${code}/broadcast`;
 
-          if (msg.type === 'room-joined') {
-            setStatus('connecting');
-          } else if (msg.type === 'signal' && msg.payload) {
-            void handleViewerSignal(
-              msg.payload as { sdp?: RTCSessionDescriptionInit; candidate?: RTCIceCandidateInit }
-            );
-          } else if (msg.type === 'host-left') {
-            closeAllPeers();
-            setRemoteStream(null);
-            setStatus('disconnected');
+        roomCodeRef.current = code;
+        viewerIdRef.current = viewerId;
+        activeTopicsRef.current = [viewerTopic, broadcastTopic];
+
+        client.removeAllListeners('message');
+        client.on('message', (topic, payload) => {
+          if (topic !== viewerTopic && topic !== broadcastTopic) return;
+          try {
+            const msg = JSON.parse(payload.toString()) as Record<string, unknown>;
+            void handleViewerMessage(code, viewerId, msg);
+          } catch {
+            // Ignore invalid JSON
+          }
+        });
+
+        await new Promise<void>((resolve, reject) => {
+          client.subscribe([viewerTopic, broadcastTopic], { qos: 1 }, (err) => {
+            if (err) reject(err);
+            else resolve();
+          });
+        });
+
+        publishMqtt(hostTopic, { type: 'join', viewerId });
+
+        // Retry join once in case host subscribed just moments later
+        joinRetryTimerRef.current = window.setTimeout(() => {
+          if (!viewerPeerRef.current && modeRef.current === 'viewer') {
+            publishMqtt(hostTopic, { type: 'join', viewerId });
+          }
+        }, 2500);
+
+        // If still no WebRTC offer after 10 seconds, inform user clearly
+        joinTimeoutTimerRef.current = window.setTimeout(() => {
+          if (!viewerPeerRef.current && modeRef.current === 'viewer') {
             setErrorMessage(
-              'Mobile stopped sharing the screen. (Mobile se screen sharing band kar di gayi hai.)'
+              'Room code not found or mobile is not sharing yet. Check the 6-digit code and try again. (Room code nahi mila ya mobile par sharing shuru nahi hui — code check karein.)'
             );
-          } else if (msg.type === 'error') {
-            const message =
-              typeof msg.message === 'string'
-                ? msg.message
-                : 'Could not join room. (Room join nahi ho saka.)';
-            closeAllPeers();
-            setErrorMessage(message);
             setStatus('error');
           }
-        };
-
-        ws.onclose = () => {
-          if (modeRef.current === 'viewer') {
-            setStatus((prev) => (prev === 'connected' ? 'disconnected' : prev));
-          }
-        };
-
-        ws.send(JSON.stringify({ type: 'join-room', code }));
+        }, 10000);
       } catch (err) {
         releaseWakeLock();
         setErrorMessage(
           err instanceof Error
             ? err.message
-            : 'Connection error. Please check your network. (Network masla — dobara koshish karein.)'
+            : 'Connection error. Please check your internet. (Internet masla — dobara koshish karein.)'
         );
         setStatus('error');
       }
     },
     [
+      cleanupMqttSession,
       closeAllPeers,
-      closeSocket,
-      connectWebSocket,
-      handleViewerSignal,
+      ensureMqttClient,
+      handleViewerMessage,
+      publishMqtt,
       releaseWakeLock,
       requestWakeLock,
       stopLocalTracks,
@@ -653,9 +824,12 @@ export function useScreenShare() {
 
   useEffect(() => {
     return () => {
-      stopAll('home', 'idle');
+      cleanupMqttSession();
+      closeAllPeers();
+      stopLocalTracks();
+      releaseWakeLock();
     };
-  }, [stopAll]);
+  }, [cleanupMqttSession, closeAllPeers, releaseWakeLock, stopLocalTracks]);
 
   return {
     mode,
