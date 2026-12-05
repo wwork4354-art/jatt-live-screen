@@ -1,0 +1,6 @@
+{
+  "name": "ScreenBridge",
+  "description": "Free peer-to-peer live mobile-to-PC screen sharing web app using WebRTC with bilingual English and Roman Urdu interface.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
