@@ -140,7 +140,7 @@ export function ViewerView({
 
             <div>
               <h1 className="font-display text-lg font-bold text-slate-900 sm:text-xl">
-                View Screen on PC (PC Par Screen Dekhein)
+                Watch Live Screen (Live Screen Dekhein)
               </h1>
               <div className="mt-1 flex flex-wrap items-center gap-3">
                 <StatusIndicator status={status} />
@@ -194,7 +194,7 @@ export function ViewerView({
       {/* Live Full HD Video Stage */}
       <div
         ref={stageRef}
-        className="relative flex min-h-[380px] flex-col justify-between overflow-hidden rounded-2xl border border-slate-800 bg-[#090D16] shadow-sm sm:min-h-[540px] lg:min-h-[620px]"
+        className="relative flex min-h-[300px] flex-col justify-between overflow-hidden rounded-2xl border border-slate-800 bg-[#090D16] shadow-sm sm:min-h-[440px] lg:min-h-[520px]"
       >
         {/* Video Viewport */}
         <div className="relative flex flex-1 items-center justify-center overflow-hidden p-2 sm:p-4">
@@ -209,24 +209,24 @@ export function ViewerView({
               style={{
                 transform: rotation !== 0 ? `rotate(${rotation}deg)` : undefined,
               }}
-              className={`max-h-[75vh] w-full transition-transform duration-200 ${
+              className={`max-h-[70vh] w-full transition-transform duration-200 ${
                 isFullscreen ? 'max-h-[90vh]' : ''
               } ${isCover ? 'object-cover' : 'object-contain'}`}
             />
           ) : (
-            <div className="mx-auto max-w-md px-4 py-12 text-center">
-              <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-slate-800/80 text-slate-300">
-                <Tv className="h-8 w-8" aria-hidden="true" />
+            <div className="mx-auto max-w-md px-4 py-10 text-center">
+              <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-slate-800/80 text-slate-300">
+                <Tv className="h-7 w-7" aria-hidden="true" />
               </div>
-              <h2 className="mt-5 font-display text-xl font-semibold text-white">
+              <h2 className="mt-4 font-display text-lg font-semibold text-white sm:text-xl">
                 {status === 'connecting'
-                  ? 'Connecting to mobile screen...'
+                  ? 'Connecting to live screen...'
                   : 'Enter 6-digit Room Code above'}
               </h2>
-              <p className="mt-2 text-sm text-slate-400">
+              <p className="mt-1.5 text-xs text-slate-400 sm:text-sm">
                 {status === 'connecting'
-                  ? 'Mobile screen se rabta ho raha hai, chand second intezar karein.'
-                  : 'Mobile par "Share Mobile Screen" dabane ke baad milne wala 6-digit code upar daalein.'}
+                  ? 'Doosre device se rabta ho raha hai, chand second intezar karein.'
+                  : 'Mobile ya PC par "Share My Screen" dabane ke baad milne wala 6-digit code upar daalein.'}
               </p>
             </div>
           )}

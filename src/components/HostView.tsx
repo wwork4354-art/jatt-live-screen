@@ -95,7 +95,7 @@ export function HostView({
               Screen Sharing Active
             </h1>
             <p className="mt-0.5 text-sm text-slate-600">
-              Aapki screen live share ho rahi hai
+              Aapki screen live share ho rahi hai (Mobile ya PC par dekhein)
             </p>
           </div>
           <StatusIndicator status={status} viewerCount={viewerCount} isHost />
@@ -104,7 +104,7 @@ export function HostView({
         {/* 6-Digit Room Code Display */}
         <div className="mt-6 rounded-xl border border-slate-200 bg-slate-50 p-5 text-center sm:p-7">
           <p className="text-sm font-medium text-slate-600">
-            6-Digit Room Code · PC par yeh code daalein
+            6-Digit Room Code · Doosre device par yeh code daalein
           </p>
 
           <button
@@ -126,7 +126,7 @@ export function HostView({
             {copiedType === 'code'
               ? 'Code copied! (Code copy ho gaya)'
               : copiedType === 'link'
-                ? 'Link copied! Send it to your PC (Link copy ho gaya)'
+                ? 'Link copied! Open it on Mobile or PC (Link copy ho gaya)'
                 : 'Tap code to copy · Code copy karne ke liye dabayein'}
           </p>
 
@@ -151,25 +151,21 @@ export function HostView({
           </div>
         </div>
 
-        {/* Instructions for PC */}
-        <div className="mt-6 grid gap-4 border-t border-slate-100 pt-5 text-sm text-slate-600 sm:grid-cols-2">
-          <div className="flex items-start gap-3">
-            <Monitor className="mt-0.5 h-5 w-5 shrink-0 text-blue-600" aria-hidden="true" />
-            <div>
-              <p className="font-semibold text-slate-900">1. Open on PC browser</p>
-              <p className="mt-0.5 text-slate-600">
-                Apne PC par yahi website kholein ya copy kiya hua link bhejein.
-              </p>
-            </div>
+        {/* Short Universal Instructions */}
+        <div className="mt-5 grid gap-3 border-t border-slate-100 pt-4 text-sm text-slate-600 sm:grid-cols-2">
+          <div className="flex items-start gap-2.5">
+            <Monitor className="mt-0.5 h-4 w-4 shrink-0 text-blue-600" aria-hidden="true" />
+            <span>
+              <strong className="text-slate-900">1. Open on any device:</strong> Mobile ya PC browser
+              mein link kholein ya 6-digit code daalein.
+            </span>
           </div>
-          <div className="flex items-start gap-3">
-            <Eye className="mt-0.5 h-5 w-5 shrink-0 text-blue-600" aria-hidden="true" />
-            <div>
-              <p className="font-semibold text-slate-900">2. Enter code &amp; minimize</p>
-              <p className="mt-0.5 text-slate-600">
-                Code daalne ke baad aap phone ki koi bhi app khol sakte hain.
-              </p>
-            </div>
+          <div className="flex items-start gap-2.5">
+            <Eye className="mt-0.5 h-4 w-4 shrink-0 text-blue-600" aria-hidden="true" />
+            <span>
+              <strong className="text-slate-900">2. Ask AI anytime:</strong> Neeche &ldquo;Send
+              Screen to AI&rdquo; se live madad lein.
+            </span>
           </div>
         </div>
 
