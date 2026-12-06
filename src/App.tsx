@@ -2,6 +2,7 @@ import { Monitor, Smartphone, Tv } from 'lucide-react';
 import { type FormEvent, useEffect, useState } from 'react';
 import { AskAIPanel } from './components/AskAIPanel';
 import { HostView } from './components/HostView';
+import { OfflineBanner, PWAInstallButton } from './components/PWAInstallButton';
 import { StatusIndicator } from './components/StatusIndicator';
 import { ViewerView } from './components/ViewerView';
 import { useLiveAI } from './hooks/useLiveAI';
@@ -216,7 +217,8 @@ export default function App() {
                   Mobile-to-PC · PC-to-Mobile · Mobile-to-Mobile · PC-to-PC · Apni zuban mein AI se poochein
                 </p>
               </div>
-              <div className="shrink-0">
+              <div className="flex flex-wrap items-center gap-3 shrink-0">
+                <PWAInstallButton />
                 <StatusIndicator status={status} />
               </div>
             </div>
@@ -375,6 +377,7 @@ export default function App() {
           <span>4-Way WebRTC Screen Share · Multilingual Voice &amp; Vision AI</span>
         </div>
       </footer>
+      <OfflineBanner />
     </div>
   );
 }
