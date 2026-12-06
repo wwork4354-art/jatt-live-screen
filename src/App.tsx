@@ -39,10 +39,14 @@ export default function App() {
     setLanguage,
     isLoading,
     isRecording,
-    recordingSeconds,
+    liveTranscript,
     isSpeaking,
     isSpeakerMuted,
     aiError,
+    hasApiKey,
+    hasEnvKey,
+    savedApiKey,
+    saveApiKey,
     askAssistant,
     startRecording,
     toggleSpeakerMute,
@@ -84,11 +88,15 @@ export default function App() {
       onLanguageChange={setLanguage}
       isLoading={isLoading}
       isRecording={isRecording}
-      recordingSeconds={recordingSeconds}
+      liveTranscript={liveTranscript}
       isSpeaking={isSpeaking}
       isSpeakerMuted={isSpeakerMuted}
       aiError={aiError}
       hasLiveScreen={Boolean(activeScreenStream)}
+      hasApiKey={hasApiKey}
+      hasEnvKey={hasEnvKey}
+      savedApiKey={savedApiKey}
+      onSaveApiKey={saveApiKey}
       onAskText={(prompt, includeScreen) =>
         void askAssistant({ prompt, includeScreen })
       }

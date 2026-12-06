@@ -1,6 +1,10 @@
 import {
   Camera,
+  Check,
+  Eye,
+  EyeOff,
   Globe,
+  KeyRound,
   Loader2,
   Mic,
   Send,
@@ -18,11 +22,15 @@ interface AskAIPanelProps {
   onLanguageChange: (lang: string) => void;
   isLoading: boolean;
   isRecording: boolean;
-  recordingSeconds: number;
+  liveTranscript: string;
   isSpeaking: boolean;
   isSpeakerMuted: boolean;
   aiError: string | null;
   hasLiveScreen: boolean;
+  hasApiKey: boolean;
+  hasEnvKey: boolean;
+  savedApiKey: string;
+  onSaveApiKey: (key: string) => void;
   onAskText: (prompt: string, includeScreen: boolean) => void;
   onSendScreenOnly: (prompt?: string) => void;
   onToggleMic: (includeScreen: boolean) => void;
@@ -38,11 +46,15 @@ export function AskAIPanel({
   onLanguageChange,
   isLoading,
   isRecording,
-  recordingSeconds,
+  liveTranscript,
   isSpeaking,
   isSpeakerMuted,
   aiError,
   hasLiveScreen,
+  hasApiKey,
+  hasEnvKey,
+  savedApiKey,
+  onSaveApiKey,
   onAskText,
   onSendScreenOnly,
   onToggleMic,
@@ -53,7 +65,21 @@ export function AskAIPanel({
 }: AskAIPanelProps) {
   const [inputText, setInputText] = useState('');
   const [attachScreenWithPrompt, setAttachScreenWithPrompt] = useState(true);
+  const [showKeyBox, setShowKeyBox] = useState(!hasApiKey);
+  const [keyDraft, setKeyDraft] = useState(savedApiKey);
+  const [revealKey, setRevealKey] = useState(false);
+  const [keySavedFlash, setKeySavedFlash] = useState(false);
   const listEndRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setKeyDraft(savedApiKey);
+  }, [savedApiKey]);
+
+  useEffect(() => {
+    if (!hasApiKey) {
+      setShowKeyBox(true);
+    }
+  }, [hasApiKey]);
 
   useEffect(() => {
     listEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -78,20 +104,30 @@ export function AskAIPanel({
     }
   };
 
+  const handleSaveKeySubmit = (e: FormEvent) => {
+    e.preventDefault();
+    onSaveApiKey(keyDraft);
+    if (keyDraft.trim()) {
+      setKeySavedFlash(true);
+      setShowKeyBox(false);
+      window.setTimeout(() => setKeySavedFlash(false), 2000);
+    }
+  };
+
   return (
     <section
       id="ask-ai"
       aria-label="Ask AI Assistant"
       className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6"
     >
-      {/* Header Row: Title + Language Selector + Speaker Toggle */}
+      {/* Header Row: Title + Language Selector + Speaker Toggle + Key Button */}
       <div className="flex flex-col gap-3 border-b border-slate-100 pb-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h2 className="font-display text-lg font-bold text-slate-900 sm:text-xl">
             Ask AI (Bol Kar Ya Likh Kar Poochein)
           </h2>
           <p className="text-xs text-slate-500 sm:text-sm">
-            Har zuban mein poochein · AI bol kar aur likh kar jawab dega
+            Har zuban mein poochein · Free browser mic &amp; voice reply
           </p>
         </div>
 
@@ -152,6 +188,23 @@ export function AskAIPanel({
             </button>
           )}
 
+          <button
+            type="button"
+            onClick={() => setShowKeyBox((prev) => !prev)}
+            className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+              hasApiKey
+                ? 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                : 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100'
+            }`}
+          >
+            {keySavedFlash ? (
+              <Check className="h-4 w-4 text-emerald-600 shrink-0" aria-hidden="true" />
+            ) : (
+              <KeyRound className="h-4 w-4 shrink-0" aria-hidden="true" />
+            )}
+            <span>{hasApiKey ? 'API Key' : 'Set Free Gemini API Key'}</span>
+          </button>
+
           {messages.length > 0 && (
             <button
               type="button"
@@ -165,6 +218,76 @@ export function AskAIPanel({
           )}
         </div>
       </div>
+
+      {/* Free Gemini API Key Setup Box (Saved in Browser localStorage) */}
+      {showKeyBox && (
+        <form
+          onSubmit={handleSaveKeySubmit}
+          className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-3.5 sm:p-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label
+              htmlFor="gemini-api-key-input"
+              className="text-xs font-bold text-slate-800 sm:text-sm"
+            >
+              Set Free Gemini API Key (Google AI Studio Key)
+            </label>
+            {hasEnvKey && !savedApiKey && (
+              <span className="text-xs font-medium text-emerald-700">
+                Using Vercel env key (VITE_GEMINI_API_KEY)
+              </span>
+            )}
+          </div>
+          <p className="mt-1 text-xs text-slate-500">
+            Apni free Google AI Studio key yahan paste karein (browser localStorage mein save hogi).
+          </p>
+          <div className="mt-2.5 flex flex-col gap-2 sm:flex-row sm:items-center">
+            <div className="relative flex-1">
+              <input
+                id="gemini-api-key-input"
+                type={revealKey ? 'text' : 'password'}
+                value={keyDraft}
+                onChange={(e) => setKeyDraft(e.target.value)}
+                placeholder="AIzaSy..."
+                autoComplete="off"
+                className="h-11 w-full rounded-xl border border-slate-300 bg-white pl-3.5 pr-11 font-mono text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none sm:text-sm"
+              />
+              <button
+                type="button"
+                onClick={() => setRevealKey((r) => !r)}
+                aria-label={revealKey ? 'Hide API key' : 'Show API key'}
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100"
+              >
+                {revealKey ? (
+                  <EyeOff className="h-4 w-4" aria-hidden="true" />
+                ) : (
+                  <Eye className="h-4 w-4" aria-hidden="true" />
+                )}
+              </button>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="submit"
+                className="inline-flex min-h-[44px] flex-1 items-center justify-center rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 whitespace-nowrap sm:flex-none sm:text-sm"
+              >
+                Save Key (Save Karein)
+              </button>
+              {savedApiKey && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setKeyDraft('');
+                    onSaveApiKey('');
+                  }}
+                  className="inline-flex min-h-[44px] items-center justify-center rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 whitespace-nowrap"
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+          </div>
+        </form>
+      )}
 
       {/* Live Screen Vision Action Bar */}
       <div className="mt-4 flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
@@ -205,9 +328,9 @@ export function AskAIPanel({
       )}
 
       {/* Messages Area */}
-      <div className="mt-4 max-h-[320px] space-y-3 overflow-y-auto rounded-xl border border-slate-100 bg-slate-50/70 p-3 sm:max-h-[380px] sm:p-4">
+      <div className="mt-4 max-h-[300px] space-y-3 overflow-y-auto rounded-xl border border-slate-100 bg-slate-50/70 p-3 sm:max-h-[360px] sm:p-4">
         {messages.length === 0 && !isLoading ? (
-          <div className="py-6 text-center text-sm text-slate-500">
+          <div className="py-5 text-center text-sm text-slate-500">
             <p className="font-medium text-slate-700">
               Tap the Mic to speak or type below in Urdu, Punjabi, Hindi, English, or Arabic.
             </p>
@@ -270,7 +393,7 @@ export function AskAIPanel({
           type="button"
           onClick={() => onToggleMic(hasLiveScreen && attachScreenWithPrompt)}
           disabled={isLoading}
-          aria-label={isRecording ? 'Stop recording and send' : 'Tap to speak'}
+          aria-label={isRecording ? 'Stop listening and send' : 'Tap to speak'}
           className={`inline-flex min-h-[50px] items-center justify-center gap-2 rounded-xl px-4 font-semibold transition-colors disabled:opacity-50 whitespace-nowrap shrink-0 ${
             isRecording
               ? 'bg-red-600 text-white hover:bg-red-700'
@@ -280,9 +403,7 @@ export function AskAIPanel({
           {isRecording ? (
             <>
               <Square className="h-4 w-4 fill-current shrink-0" aria-hidden="true" />
-              <span className="font-mono text-xs tabular-nums sm:text-sm">
-                Send ({recordingSeconds}s)
-              </span>
+              <span className="text-xs sm:text-sm">Stop Mic</span>
             </>
           ) : (
             <>
@@ -298,12 +419,12 @@ export function AskAIPanel({
         <input
           id="ai-text-input"
           type="text"
-          value={inputText}
+          value={isRecording ? liveTranscript : inputText}
           onChange={(e) => setInputText(e.target.value)}
           disabled={isLoading || isRecording}
           placeholder={
             isRecording
-              ? 'Listening... Tap red button to send (Sun raha hoon...)'
+              ? 'Listening... Speak now (Sun raha hoon...)'
               : 'Type in any language... / Kisi bhi zuban mein likhein...'
           }
           className="h-[50px] min-w-0 flex-1 rounded-xl border border-slate-300 bg-slate-50 px-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none sm:px-4 sm:text-base"

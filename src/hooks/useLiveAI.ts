@@ -1,3 +1,4 @@
+import { GoogleGenAI } from '@google/genai';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 export interface AiChatMessage {
@@ -5,7 +6,6 @@ export interface AiChatMessage {
   role: 'user' | 'assistant';
   text: string;
   screenPreviewUrl?: string;
-  audioDataUrl?: string;
 }
 
 export const AI_LANGUAGES = [
@@ -20,10 +20,105 @@ export const AI_LANGUAGES = [
   { id: 'French', label: 'French (Français)' },
 ] as const;
 
+const STORAGE_KEY = 'jatt_live_gemini_api_key';
+
 export interface CapturedFrame {
   base64: string;
   mimeType: string;
   previewUrl: string;
+}
+
+interface SpeechRecognitionAlternativeLike {
+  transcript: string;
+}
+
+interface SpeechRecognitionResultLike {
+  isFinal: boolean;
+  [index: number]: SpeechRecognitionAlternativeLike;
+}
+
+interface SpeechRecognitionEventLike {
+  resultIndex: number;
+  results: ArrayLike<SpeechRecognitionResultLike>;
+}
+
+interface SpeechRecognitionErrorEventLike {
+  error: string;
+}
+
+interface SpeechRecognitionInstance {
+  lang: string;
+  interimResults: boolean;
+  continuous: boolean;
+  maxAlternatives: number;
+  onresult: ((event: SpeechRecognitionEventLike) => void) | null;
+  onerror: ((event: SpeechRecognitionErrorEventLike) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+  abort: () => void;
+}
+
+type SpeechRecognitionConstructor = new () => SpeechRecognitionInstance;
+
+function getSpeechRecognitionCtor(): SpeechRecognitionConstructor | null {
+  if (typeof window === 'undefined') return null;
+  const win = window as unknown as {
+    SpeechRecognition?: SpeechRecognitionConstructor;
+    webkitSpeechRecognition?: SpeechRecognitionConstructor;
+  };
+  return win.SpeechRecognition ?? win.webkitSpeechRecognition ?? null;
+}
+
+function getSpeechRecognitionLang(language: string): string {
+  switch (language) {
+    case 'Urdu':
+    case 'Roman Urdu':
+      return 'ur-PK';
+    case 'Punjabi':
+      return 'pa-IN';
+    case 'Hindi':
+      return 'hi-IN';
+    case 'Arabic':
+      return 'ar-SA';
+    case 'Spanish':
+      return 'es-ES';
+    case 'French':
+      return 'fr-FR';
+    case 'English':
+      return 'en-US';
+    case 'auto':
+    default:
+      return typeof navigator !== 'undefined' && navigator.language ? navigator.language : 'en-US';
+  }
+}
+
+function detectSpeechLangFromText(text: string, selectedLanguage: string): string {
+  if (/[\u0600-\u06FF]/.test(text)) {
+    return selectedLanguage === 'Arabic' ? 'ar-SA' : 'ur-PK';
+  }
+  if (/[\u0900-\u097F]/.test(text)) {
+    return 'hi-IN';
+  }
+  if (/[\u0A00-\u0A7F]/.test(text)) {
+    return 'pa-IN';
+  }
+  return getSpeechRecognitionLang(selectedLanguage);
+}
+
+function buildSystemInstruction(language: string): string {
+  const langRule =
+    !language || language === 'auto'
+      ? "Detect the exact language and script of the user's question (English, Roman Urdu, Urdu script, Punjabi Shahmukhi/Gurmukhi/Roman Punjabi, Hindi, Arabic, or any world language) and reply strictly in that EXACT same language and script."
+      : `Reply strictly in ${language}.`;
+
+  return [
+    'You are Jatt Live AI, a fast, helpful assistant built into Jatt Live AI & Screen Connect.',
+    langRule,
+    'If a live screen image is provided, inspect what is visible on the screen and give clear, numbered step-by-step guidance.',
+    'Keep answers concise (2 to 5 short sentences or crisp steps) so they read clearly on mobile phones and sound natural when spoken aloud.',
+    'Write plain clean text without markdown symbols like asterisks, backticks, or hash headers.',
+  ].join(' ');
 }
 
 export async function captureStreamFrame(stream: MediaStream): Promise<CapturedFrame> {
@@ -82,157 +177,130 @@ export async function captureStreamFrame(stream: MediaStream): Promise<CapturedF
   }
 }
 
-function blobToBase64(blob: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onloadend = () => {
-      const result = typeof reader.result === 'string' ? reader.result : '';
-      const base64 = result.split(',')[1] ?? '';
-      resolve(base64);
-    };
-    reader.onerror = () => reject(new Error('Failed to read recorded audio.'));
-    reader.readAsDataURL(blob);
-  });
-}
-
-function pickSupportedAudioMime(): string {
-  const candidates = [
-    'audio/webm;codecs=opus',
-    'audio/webm',
-    'audio/mp4',
-    'audio/ogg;codecs=opus',
-  ];
-  if (typeof MediaRecorder !== 'undefined' && typeof MediaRecorder.isTypeSupported === 'function') {
-    for (const type of candidates) {
-      if (MediaRecorder.isTypeSupported(type)) return type;
-    }
+function getInitialStoredKey(): string {
+  try {
+    return window.localStorage.getItem(STORAGE_KEY) ?? '';
+  } catch {
+    return '';
   }
-  return '';
 }
 
 export function useLiveAI(activeScreenStream: MediaStream | null) {
+  const envApiKey = (import.meta.env.VITE_GEMINI_API_KEY as string | undefined)?.trim() ?? '';
+
+  const [savedApiKey, setSavedApiKey] = useState<string>(getInitialStoredKey);
   const [messages, setMessages] = useState<AiChatMessage[]>([]);
   const [language, setLanguage] = useState<string>('auto');
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [isRecording, setIsRecording] = useState<boolean>(false);
-  const [recordingSeconds, setRecordingSeconds] = useState<number>(0);
+  const [liveTranscript, setLiveTranscript] = useState<string>('');
   const [isSpeaking, setIsSpeaking] = useState<boolean>(false);
   const [isSpeakerMuted, setIsSpeakerMuted] = useState<boolean>(false);
   const [aiError, setAiError] = useState<string | null>(null);
 
-  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
-  const micStreamRef = useRef<MediaStream | null>(null);
-  const audioChunksRef = useRef<Blob[]>([]);
-  const recordTimerRef = useRef<number | null>(null);
-  const audioPlayerRef = useRef<HTMLAudioElement | null>(null);
+  const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
   const messagesRef = useRef<AiChatMessage[]>([]);
   const isMutedRef = useRef<boolean>(false);
   const languageRef = useRef<string>('auto');
-  const pendingScreenFlagRef = useRef<boolean>(false);
+  const liveTranscriptRef = useRef<string>('');
+  const pendingIncludeScreenRef = useRef<boolean>(false);
 
   messagesRef.current = messages;
   isMutedRef.current = isSpeakerMuted;
   languageRef.current = language;
+  liveTranscriptRef.current = liveTranscript;
+
+  const activeApiKey = savedApiKey.trim() || envApiKey;
+  const hasApiKey = activeApiKey.length > 0;
+  const hasEnvKey = envApiKey.length > 0;
+
+  const saveApiKey = useCallback((key: string) => {
+    const clean = key.trim();
+    setSavedApiKey(clean);
+    setAiError(null);
+    try {
+      if (clean) {
+        window.localStorage.setItem(STORAGE_KEY, clean);
+      } else {
+        window.localStorage.removeItem(STORAGE_KEY);
+      }
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, []);
 
   const stopAudioPlayback = useCallback(() => {
-    if (audioPlayerRef.current) {
-      try {
-        audioPlayerRef.current.pause();
-        audioPlayerRef.current.currentTime = 0;
-      } catch {
-        // Ignore audio stop error
-      }
-    }
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       try {
         window.speechSynthesis.cancel();
       } catch {
-        // Ignore speechSynthesis cancel error
+        // Ignore cancel errors
       }
     }
     setIsSpeaking(false);
   }, []);
 
-  const speakWithBrowserFallback = useCallback((text: string) => {
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
-    try {
-      window.speechSynthesis.cancel();
-      const utterance = new SpeechSynthesisUtterance(text);
-      utterance.onstart = () => setIsSpeaking(true);
-      utterance.onend = () => setIsSpeaking(false);
-      utterance.onerror = () => setIsSpeaking(false);
-      window.speechSynthesis.speak(utterance);
-    } catch {
-      setIsSpeaking(false);
+  const speakText = useCallback(
+    (text: string) => {
+      if (isMutedRef.current) return;
+      if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+
+      try {
+        window.speechSynthesis.cancel();
+        const utterance = new SpeechSynthesisUtterance(text);
+        const targetLang = detectSpeechLangFromText(text, languageRef.current);
+        utterance.lang = targetLang;
+        utterance.rate = 1;
+        utterance.pitch = 1;
+
+        const voices = window.speechSynthesis.getVoices();
+        if (voices.length > 0) {
+          const langPrefix = targetLang.split('-')[0].toLowerCase();
+          const matchedVoice =
+            voices.find((v) => v.lang.toLowerCase() === targetLang.toLowerCase()) ??
+            voices.find((v) => v.lang.toLowerCase().startsWith(langPrefix));
+          if (matchedVoice) {
+            utterance.voice = matchedVoice;
+          }
+        }
+
+        utterance.onstart = () => setIsSpeaking(true);
+        utterance.onend = () => setIsSpeaking(false);
+        utterance.onerror = () => setIsSpeaking(false);
+
+        setIsSpeaking(true);
+        window.speechSynthesis.speak(utterance);
+      } catch {
+        setIsSpeaking(false);
+      }
+    },
+    []
+  );
+
+  // Preload speechSynthesis voices cleanly on mount
+  useEffect(() => {
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.getVoices();
     }
   }, []);
 
-  const playAudioUrl = useCallback(
-    async (dataUrl: string, fallbackText?: string) => {
-      stopAudioPlayback();
-      const audio = audioPlayerRef.current ?? new Audio();
-      audioPlayerRef.current = audio;
-      audio.src = dataUrl;
-      audio.onended = () => setIsSpeaking(false);
-      audio.onerror = () => {
-        setIsSpeaking(false);
-        if (fallbackText) speakWithBrowserFallback(fallbackText);
-      };
-
-      try {
-        setIsSpeaking(true);
-        await audio.play();
-      } catch {
-        setIsSpeaking(false);
-        if (fallbackText) {
-          speakWithBrowserFallback(fallbackText);
-        }
-      }
-    },
-    [speakWithBrowserFallback, stopAudioPlayback]
-  );
-
-  const fetchAndSpeakReply = useCallback(
-    async (messageId: string, text: string, lang: string) => {
-      if (isMutedRef.current) return;
-      try {
-        const res = await fetch('/api/tts', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ text, language: lang }),
-        });
-        if (!res.ok) {
-          speakWithBrowserFallback(text);
-          return;
-        }
-        const data = (await res.json()) as { audioBase64?: string; mimeType?: string };
-        if (!data.audioBase64) {
-          speakWithBrowserFallback(text);
-          return;
-        }
-        const dataUrl = `data:${data.mimeType || 'audio/wav'};base64,${data.audioBase64}`;
-        setMessages((prev) =>
-          prev.map((m) => (m.id === messageId ? { ...m, audioDataUrl: dataUrl } : m))
-        );
-        if (!isMutedRef.current) {
-          await playAudioUrl(dataUrl, text);
-        }
-      } catch {
-        if (!isMutedRef.current) {
-          speakWithBrowserFallback(text);
-        }
-      }
-    },
-    [playAudioUrl, speakWithBrowserFallback]
-  );
-
   const askAssistant = useCallback(
-    async (options: {
-      prompt?: string;
-      audioBase64?: string;
-      audioMimeType?: string;
-      includeScreen?: boolean;
-    }) => {
+    async (options: { prompt?: string; includeScreen?: boolean }) => {
+      if (!activeApiKey) {
+        setAiError(
+          'Please paste your free Gemini API key above first. (Pehle apni free Gemini API key upar save karein.)'
+        );
+        return;
+      }
+
+      const trimmedPrompt = options.prompt?.trim() ?? '';
+      if (!trimmedPrompt && !options.includeScreen) {
+        setAiError(
+          'Please speak, type a question, or click Send Screen to AI. (Sawal likhein, bolein, ya screen bhejein.)'
+        );
+        return;
+      }
+
       setAiError(null);
       setIsLoading(true);
       stopAudioPlayback();
@@ -242,7 +310,7 @@ export function useLiveAI(activeScreenStream: MediaStream | null) {
         if (!activeScreenStream) {
           setIsLoading(false);
           setAiError(
-            'No live shared screen active right now. Start or join a screen first. (Abhi koi live screen active nahi hai.)'
+            'No live shared screen active right now. Start or watch a screen first. (Abhi koi live screen active nahi hai.)'
           );
           return;
         }
@@ -257,178 +325,180 @@ export function useLiveAI(activeScreenStream: MediaStream | null) {
         }
       }
 
-      const historyPayload = messagesRef.current.slice(-6).map((m) => ({
-        role: m.role === 'assistant' ? 'model' : 'user',
-        text: m.text,
-      }));
+      const finalQuestion =
+        trimmedPrompt ||
+        'Look at this live screen and explain what is on the screen, then guide me step-by-step.';
+
+      const currentParts: Array<
+        { text: string } | { inlineData: { mimeType: string; data: string } }
+      > = [];
+
+      if (screenFrame) {
+        currentParts.push({
+          inlineData: {
+            mimeType: screenFrame.mimeType,
+            data: screenFrame.base64,
+          },
+        });
+      }
+      currentParts.push({ text: finalQuestion });
+
+      const contents = [
+        ...messagesRef.current.slice(-6).map((m) => ({
+          role: (m.role === 'assistant' ? 'model' : 'user') as 'user' | 'model',
+          parts: [{ text: m.text }],
+        })),
+        {
+          role: 'user' as const,
+          parts: currentParts,
+        },
+      ];
 
       try {
-        const res = await fetch('/api/ai', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            prompt: options.prompt?.trim() ?? '',
-            audioBase64: options.audioBase64,
-            audioMimeType: options.audioMimeType,
-            screenBase64: screenFrame?.base64,
-            screenMimeType: screenFrame?.mimeType,
-            language: languageRef.current,
-            history: historyPayload,
-          }),
+        const ai = new GoogleGenAI({ apiKey: activeApiKey });
+        const response = await ai.models.generateContent({
+          model: 'gemini-2.5-flash',
+          contents,
+          config: {
+            systemInstruction: buildSystemInstruction(languageRef.current),
+          },
         });
 
-        const data = (await res.json()) as {
-          transcript?: string;
-          reply?: string;
-          error?: string;
-        };
-
-        if (!res.ok || !data.reply) {
-          throw new Error(data.error || 'AI could not respond. Please try again.');
+        const reply = (response.text ?? '').trim();
+        if (!reply) {
+          throw new Error('AI returned an empty response. Please try again.');
         }
 
         const userMsg: AiChatMessage = {
           id: `u_${Date.now()}`,
           role: 'user',
-          text: data.transcript || options.prompt || 'Look at my screen',
+          text: finalQuestion,
           screenPreviewUrl: screenFrame?.previewUrl,
         };
 
-        const aiMsgId = `a_${Date.now() + 1}`;
         const aiMsg: AiChatMessage = {
-          id: aiMsgId,
+          id: `a_${Date.now() + 1}`,
           role: 'assistant',
-          text: data.reply,
+          text: reply,
         };
 
-        // Cap history to 12 items to keep memory light on 3GB RAM Android devices
         setMessages((prev) => [...prev, userMsg, aiMsg].slice(-12));
         setIsLoading(false);
 
         if (!isMutedRef.current) {
-          void fetchAndSpeakReply(aiMsgId, data.reply, languageRef.current);
+          speakText(reply);
         }
       } catch (err) {
         setIsLoading(false);
-        setAiError(
-          err instanceof Error
-            ? err.message
-            : 'Could not reach AI assistant. (AI se rabta nahi ho saka.)'
-        );
+        const rawMsg = err instanceof Error ? err.message : 'AI request failed.';
+        if (rawMsg.includes('API_KEY_INVALID') || rawMsg.includes('401') || rawMsg.includes('403')) {
+          setAiError(
+            'Invalid Gemini API key. Please check your key in "Set Free Gemini API Key". (API key ghalat hai — sahi key daalein.)'
+          );
+        } else {
+          setAiError(rawMsg);
+        }
       }
     },
-    [activeScreenStream, fetchAndSpeakReply, stopAudioPlayback]
+    [activeApiKey, activeScreenStream, speakText, stopAudioPlayback]
   );
 
   const stopRecording = useCallback(() => {
-    if (recordTimerRef.current !== null) {
-      window.clearInterval(recordTimerRef.current);
-      recordTimerRef.current = null;
-    }
-    const recorder = mediaRecorderRef.current;
-    if (recorder && recorder.state !== 'inactive') {
-      recorder.stop();
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.stop();
+      } catch {
+        // Ignore stop errors
+      }
     }
     setIsRecording(false);
   }, []);
 
   const startRecording = useCallback(
-    async (includeScreen = false) => {
+    (includeScreen = false) => {
       if (isRecording) {
         stopRecording();
         return;
       }
 
-      if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+      const SpeechRecognitionCtor = getSpeechRecognitionCtor();
+      if (!SpeechRecognitionCtor) {
         setAiError(
-          'Microphone is not supported in this browser. Please type your question. (Is browser mein mic support nahi — type karein.)'
+          'Live Mic voice input is not supported in this browser. Please open in Google Chrome or type your question below. (Is browser mein Mic support nahi — Google Chrome use karein ya neeche likhein.)'
         );
         return;
       }
 
       setAiError(null);
       stopAudioPlayback();
-      pendingScreenFlagRef.current = includeScreen;
+      setLiveTranscript('');
+      liveTranscriptRef.current = '';
+      pendingIncludeScreenRef.current = includeScreen;
 
       try {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        micStreamRef.current = stream;
+        const recognition = new SpeechRecognitionCtor();
+        recognition.lang = getSpeechRecognitionLang(languageRef.current);
+        recognition.interimResults = true;
+        recognition.continuous = false;
+        recognition.maxAlternatives = 1;
 
-        const mimeType = pickSupportedAudioMime();
-        const recorder = mimeType
-          ? new MediaRecorder(stream, { mimeType })
-          : new MediaRecorder(stream);
+        let finalCaptured = '';
 
-        audioChunksRef.current = [];
-        mediaRecorderRef.current = recorder;
-
-        recorder.ondataavailable = (event) => {
-          if (event.data && event.data.size > 0) {
-            audioChunksRef.current.push(event.data);
+        recognition.onresult = (event) => {
+          let combined = '';
+          let finals = '';
+          for (let i = 0; i < event.results.length; i++) {
+            const res = event.results[i];
+            const piece = res[0]?.transcript ?? '';
+            combined += piece;
+            if (res.isFinal) {
+              finals += piece;
+            }
           }
+          if (finals) {
+            finalCaptured = finals.trim();
+          }
+          const display = combined.trim();
+          liveTranscriptRef.current = display;
+          setLiveTranscript(display);
         };
 
-        recorder.onstop = async () => {
-          if (recordTimerRef.current !== null) {
-            window.clearInterval(recordTimerRef.current);
-            recordTimerRef.current = null;
-          }
-          if (micStreamRef.current) {
-            for (const track of micStreamRef.current.getTracks()) {
-              track.stop();
-            }
-            micStreamRef.current = null;
-          }
-
-          const chunks = audioChunksRef.current;
-          audioChunksRef.current = [];
+        recognition.onerror = (event) => {
           setIsRecording(false);
-          setRecordingSeconds(0);
-
-          if (chunks.length === 0) return;
-
-          const finalMime = recorder.mimeType || mimeType || 'audio/webm';
-          const blob = new Blob(chunks, { type: finalMime });
-          if (blob.size < 400) return;
-
-          try {
-            const audioBase64 = await blobToBase64(blob);
-            await askAssistant({
-              audioBase64,
-              audioMimeType: finalMime,
-              includeScreen: pendingScreenFlagRef.current,
-            });
-          } catch (err) {
+          recognitionRef.current = null;
+          if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
             setAiError(
-              err instanceof Error ? err.message : 'Failed to process voice message.'
+              'Microphone permission denied. Please allow Mic access in Chrome or type below. (Mic ki ijazat nahi mili — neeche likh kar poochein.)'
             );
+          } else if (event.error === 'no-speech') {
+            setAiError(
+              'No voice detected. Tap Mic and speak clearly. (Koi awaz sunai nahi di — dobara bolein.)'
+            );
+          } else if (event.error !== 'aborted') {
+            setAiError(`Mic error (${event.error}). You can type your question below.`);
           }
         };
 
-        recorder.start(250);
+        recognition.onend = () => {
+          setIsRecording(false);
+          recognitionRef.current = null;
+          const spokenText = (finalCaptured || liveTranscriptRef.current).trim();
+          setLiveTranscript('');
+          liveTranscriptRef.current = '';
+          if (spokenText) {
+            void askAssistant({
+              prompt: spokenText,
+              includeScreen: pendingIncludeScreenRef.current,
+            });
+          }
+        };
+
+        recognitionRef.current = recognition;
+        recognition.start();
         setIsRecording(true);
-        setRecordingSeconds(0);
-        recordTimerRef.current = window.setInterval(() => {
-          setRecordingSeconds((sec) => {
-            if (sec + 1 >= 25) {
-              stopRecording();
-              return 25;
-            }
-            return sec + 1;
-          });
-        }, 1000);
-      } catch (err) {
-        const domName = err instanceof DOMException ? err.name : '';
-        if (domName === 'NotAllowedError' || domName === 'PermissionDeniedError') {
-          setAiError(
-            'Microphone permission denied. Allow mic in browser settings or type below. (Mic ki ijazat nahi mili — neeche likh kar poochein.)'
-          );
-        } else {
-          setAiError(
-            'Could not access microphone. (Mic chalu nahi ho saka.)'
-          );
-        }
+      } catch {
         setIsRecording(false);
+        setAiError('Could not start Mic. Please type your question below.');
       }
     },
     [askAssistant, isRecording, stopAudioPlayback, stopRecording]
@@ -446,13 +516,12 @@ export function useLiveAI(activeScreenStream: MediaStream | null) {
 
   const replayMessageAudio = useCallback(
     (msg: AiChatMessage) => {
-      if (msg.audioDataUrl) {
-        void playAudioUrl(msg.audioDataUrl, msg.text);
-      } else {
-        void fetchAndSpeakReply(msg.id, msg.text, languageRef.current);
-      }
+      const wasMuted = isMutedRef.current;
+      isMutedRef.current = false;
+      speakText(msg.text);
+      isMutedRef.current = wasMuted;
     },
-    [fetchAndSpeakReply, playAudioUrl]
+    [speakText]
   );
 
   const clearMessages = useCallback(() => {
@@ -463,15 +532,16 @@ export function useLiveAI(activeScreenStream: MediaStream | null) {
 
   useEffect(() => {
     return () => {
-      stopRecording();
-      stopAudioPlayback();
-      if (micStreamRef.current) {
-        for (const track of micStreamRef.current.getTracks()) {
-          track.stop();
+      if (recognitionRef.current) {
+        try {
+          recognitionRef.current.abort();
+        } catch {
+          // Ignore abort errors
         }
       }
+      stopAudioPlayback();
     };
-  }, [stopAudioPlayback, stopRecording]);
+  }, [stopAudioPlayback]);
 
   return {
     messages,
@@ -479,11 +549,14 @@ export function useLiveAI(activeScreenStream: MediaStream | null) {
     setLanguage,
     isLoading,
     isRecording,
-    recordingSeconds,
+    liveTranscript,
     isSpeaking,
     isSpeakerMuted,
     aiError,
-    setAiError,
+    hasApiKey,
+    hasEnvKey,
+    savedApiKey,
+    saveApiKey,
     askAssistant,
     startRecording,
     stopRecording,
