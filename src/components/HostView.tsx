@@ -86,10 +86,10 @@ export function HostView({
   return (
     <section
       aria-label="Mobile Screen Sharing Session"
-      className="mx-auto w-full max-w-3xl space-y-6"
+      className="mx-auto w-full max-w-3xl space-y-5"
     >
-      <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8">
-        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-100 pb-5">
+      <div className="rounded-xl border border-slate-200 bg-white p-5 sm:p-6">
+        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-100 pb-4">
           <div>
             <h1 className="font-display text-xl font-bold text-slate-900 sm:text-2xl">
               Screen Sharing Active
@@ -102,7 +102,7 @@ export function HostView({
         </div>
 
         {/* 6-Digit Room Code Display */}
-        <div className="mt-6 rounded-xl border border-slate-200 bg-slate-50 p-5 text-center sm:p-7">
+        <div className="mt-5 rounded-xl border border-slate-200 bg-slate-50 p-4 text-center sm:p-6">
           <p className="text-sm font-medium text-slate-600">
             6-Digit Room Code · Doosre device par yeh code daalein
           </p>
@@ -111,7 +111,7 @@ export function HostView({
             type="button"
             onClick={handleCopyCode}
             disabled={!roomCode}
-            className="mt-3 inline-flex min-h-[56px] items-center justify-center gap-3 rounded-xl px-5 py-2 font-mono text-4xl font-bold tracking-[0.2em] text-slate-900 tabular-nums transition-colors hover:bg-slate-200/70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 sm:text-5xl"
+            className="mt-2 inline-flex min-h-[54px] items-center justify-center gap-3 rounded-xl px-5 py-2 font-mono text-4xl font-bold tracking-[0.2em] text-slate-900 tabular-nums hover:bg-slate-200/70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 sm:text-5xl"
             title="Tap to copy 6-digit code"
           >
             <span>{formattedCode}</span>
@@ -122,7 +122,7 @@ export function HostView({
             )}
           </button>
 
-          <p className="mt-2 text-xs text-slate-500">
+          <p className="mt-1.5 text-xs text-slate-500">
             {copiedType === 'code'
               ? 'Code copied! (Code copy ho gaya)'
               : copiedType === 'link'
@@ -130,12 +130,12 @@ export function HostView({
                 : 'Tap code to copy · Code copy karne ke liye dabayein'}
           </p>
 
-          <div className="mt-5 flex flex-col gap-3 sm:flex-row sm:justify-center">
+          <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:justify-center">
             <button
               type="button"
               onClick={handleCopyLink}
               disabled={!roomCode}
-              className="inline-flex min-h-[52px] items-center justify-center gap-2.5 rounded-xl bg-blue-600 px-6 py-3 text-base font-semibold text-white transition-colors hover:bg-blue-700 active:scale-[0.99] disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 whitespace-nowrap shrink-0"
+              className="inline-flex min-h-[50px] items-center justify-center gap-2.5 rounded-xl bg-blue-600 px-6 py-3 text-base font-semibold text-white hover:bg-blue-700 disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 whitespace-nowrap shrink-0"
             >
               {copiedType === 'link' ? (
                 <Check className="h-5 w-5 shrink-0" aria-hidden="true" />
@@ -152,7 +152,7 @@ export function HostView({
         </div>
 
         {/* Short Universal Instructions */}
-        <div className="mt-5 grid gap-3 border-t border-slate-100 pt-4 text-sm text-slate-600 sm:grid-cols-2">
+        <div className="mt-4 grid gap-3 border-t border-slate-100 pt-4 text-sm text-slate-600 sm:grid-cols-2">
           <div className="flex items-start gap-2.5">
             <Monitor className="mt-0.5 h-4 w-4 shrink-0 text-blue-600" aria-hidden="true" />
             <span>
@@ -163,14 +163,14 @@ export function HostView({
           <div className="flex items-start gap-2.5">
             <Eye className="mt-0.5 h-4 w-4 shrink-0 text-blue-600" aria-hidden="true" />
             <span>
-              <strong className="text-slate-900">2. Ask AI anytime:</strong> Neeche &ldquo;Send
-              Screen to AI&rdquo; se live madad lein.
+              <strong className="text-slate-900">2. Ask AI anytime:</strong> &ldquo;Ask AI &amp;
+              Screen&rdquo; tab mein live screen bhej kar madad lein.
             </span>
           </div>
         </div>
 
-        {/* Optional lightweight local preview toggle (off by default to save old Android battery/CPU) */}
-        <div className="mt-5 border-t border-slate-100 pt-4">
+        {/* Optional lightweight local preview toggle */}
+        <div className="mt-4 border-t border-slate-100 pt-3">
           <button
             type="button"
             onClick={() => setShowPreview((prev) => !prev)}
@@ -196,19 +196,19 @@ export function HostView({
                 autoPlay
                 muted
                 playsInline
-                className="mx-auto max-h-64 w-full object-contain"
+                className="mx-auto max-h-60 w-full object-contain"
               />
             </div>
           )}
         </div>
       </div>
 
-      {/* Prominent Red Stop Sharing Button in comfortable mobile thumb zone */}
-      <div className="pt-1">
+      {/* Prominent Red Stop Sharing Button */}
+      <div>
         <button
           type="button"
           onClick={onStopSharing}
-          className="flex min-h-[60px] w-full items-center justify-center gap-3 rounded-2xl bg-red-600 px-6 py-4 text-base font-bold text-white shadow-sm transition-colors hover:bg-red-700 active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-600 sm:text-lg"
+          className="flex min-h-[56px] w-full items-center justify-center gap-3 rounded-xl bg-red-600 px-6 py-3.5 text-base font-bold text-white hover:bg-red-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-600"
         >
           <Square className="h-5 w-5 fill-current shrink-0" aria-hidden="true" />
           <span>Stop Sharing (Screen Band Karein)</span>

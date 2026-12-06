@@ -16,10 +16,7 @@ export function StatusIndicator({ status, viewerCount = 0, isHost = false }: Sta
           aria-live="polite"
           className="inline-flex items-center gap-2.5 text-sm font-semibold text-emerald-700"
         >
-          <span className="relative flex h-2.5 w-2.5 shrink-0" aria-hidden="true">
-            <span className="absolute inline-flex h-full w-full rounded-full bg-emerald-500 opacity-75 animate-ping" />
-            <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-emerald-600" />
-          </span>
+          <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-emerald-600" aria-hidden="true" />
           <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
           <span>
             Connected / Jud Gaya Hai

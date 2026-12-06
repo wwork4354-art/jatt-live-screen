@@ -126,13 +126,13 @@ export function ViewerView({
       className="mx-auto w-full max-w-6xl space-y-5"
     >
       {/* Top status & quick join bar */}
-      <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6">
+      <div className="rounded-xl border border-slate-200 bg-white p-4 sm:p-5">
         <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
           <div className="flex flex-wrap items-center gap-4">
             <button
               type="button"
               onClick={onStopViewing}
-              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-4 py-2 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-blue-600 whitespace-nowrap shrink-0"
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-100 whitespace-nowrap shrink-0"
             >
               <ArrowLeft className="h-4 w-4 shrink-0" aria-hidden="true" />
               <span>Back (Wapas)</span>
@@ -173,7 +173,7 @@ export function ViewerView({
             <button
               type="submit"
               disabled={cleanCode.length !== 6 || status === 'connecting'}
-              className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 whitespace-nowrap shrink-0"
+              className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap shrink-0"
             >
               <Tv className="h-4 w-4 shrink-0" aria-hidden="true" />
               <span>{isStreaming ? 'Reconnect (Dobara Jodein)' : 'Connect (Jodein)'}</span>
@@ -194,7 +194,7 @@ export function ViewerView({
       {/* Live Full HD Video Stage */}
       <div
         ref={stageRef}
-        className="relative flex min-h-[300px] flex-col justify-between overflow-hidden rounded-2xl border border-slate-800 bg-[#090D16] shadow-sm sm:min-h-[440px] lg:min-h-[520px]"
+        className="relative flex min-h-[280px] flex-col justify-between overflow-hidden rounded-xl border border-slate-800 bg-[#090D16] sm:min-h-[420px] lg:min-h-[500px]"
       >
         {/* Video Viewport */}
         <div className="relative flex flex-1 items-center justify-center overflow-hidden p-2 sm:p-4">
@@ -209,24 +209,24 @@ export function ViewerView({
               style={{
                 transform: rotation !== 0 ? `rotate(${rotation}deg)` : undefined,
               }}
-              className={`max-h-[70vh] w-full transition-transform duration-200 ${
+              className={`max-h-[68vh] w-full ${
                 isFullscreen ? 'max-h-[90vh]' : ''
               } ${isCover ? 'object-cover' : 'object-contain'}`}
             />
           ) : (
-            <div className="mx-auto max-w-md px-4 py-10 text-center">
-              <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-slate-800/80 text-slate-300">
-                <Tv className="h-7 w-7" aria-hidden="true" />
+            <div className="mx-auto max-w-md px-4 py-8 text-center">
+              <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl bg-slate-800 text-slate-300">
+                <Tv className="h-6 w-6" aria-hidden="true" />
               </div>
-              <h2 className="mt-4 font-display text-lg font-semibold text-white sm:text-xl">
+              <h2 className="mt-3 font-display text-lg font-semibold text-white">
                 {status === 'connecting'
                   ? 'Connecting to live screen...'
                   : 'Enter 6-digit Room Code above'}
               </h2>
-              <p className="mt-1.5 text-xs text-slate-400 sm:text-sm">
+              <p className="mt-1 text-xs text-slate-400">
                 {status === 'connecting'
-                  ? 'Doosre device se rabta ho raha hai, chand second intezar karein.'
-                  : 'Mobile ya PC par "Share My Screen" dabane ke baad milne wala 6-digit code upar daalein.'}
+                  ? 'Doosre device se rabta ho raha hai, intezar karein.'
+                  : 'Mobile ya PC par "Share My Screen" dabane ke baad milne wala 6-digit code daalein.'}
               </p>
             </div>
           )}
@@ -237,7 +237,7 @@ export function ViewerView({
               onClick={handleManualPlay}
               className="absolute inset-0 z-10 flex items-center justify-center bg-black/60 text-white"
             >
-              <span className="rounded-xl bg-blue-600 px-6 py-3.5 text-base font-semibold shadow-lg">
+              <span className="rounded-xl bg-blue-600 px-6 py-3.5 text-base font-semibold">
                 Tap to Start Video (Video Chalane Ke Liye Dabayein)
               </span>
             </button>

@@ -1,7 +1,7 @@
 import mqtt, { type MqttClient } from 'mqtt';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-export type ShareMode = 'home' | 'host' | 'viewer';
+export type ShareMode = 'home' | 'host' | 'viewer' | 'sync' | 'ai-screen';
 
 export type ConnectionStatus =
   | 'idle'
@@ -104,7 +104,7 @@ function getMaxBitrate(preset: QualityPreset): number {
 async function captureScreenStream(preset: QualityPreset): Promise<MediaStream> {
   if (!navigator.mediaDevices || typeof navigator.mediaDevices.getDisplayMedia !== 'function') {
     throw new Error(
-      'Screen sharing is not supported in this browser. Please open this page in Google Chrome. (Yeh browser screen share support nahi karta — Google Chrome mein kholein.)'
+      'Screen sharing is not supported in this browser. Please open in Google Chrome. (Yeh browser screen share support nahi karta — Google Chrome mein kholein.)'
     );
   }
 
@@ -121,7 +121,6 @@ async function captureScreenStream(preset: QualityPreset): Promise<MediaStream> 
       throw err;
     }
 
-    // Older Android phones often reject audio: true on getDisplayMedia
     try {
       return await navigator.mediaDevices.getDisplayMedia({
         video,
@@ -188,6 +187,7 @@ export function useScreenShare() {
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [quality, setQuality] = useState<QualityPreset>('auto');
+  const [syncedText, setSyncedText] = useState<string>('');
 
   const mqttRef = useRef<MqttClient | null>(null);
   const mqttConnectingRef = useRef<Promise<MqttClient> | null>(null);
@@ -200,6 +200,8 @@ export function useScreenShare() {
   const modeRef = useRef<ShareMode>('home');
   const roomCodeRef = useRef<string>('');
   const viewerIdRef = useRef<string>('');
+  const syncSenderIdRef = useRef<string>(`txt_${randomId(8)}`);
+  const syncPublishTimerRef = useRef<number | null>(null);
   const joinRetryTimerRef = useRef<number | null>(null);
   const joinTimeoutTimerRef = useRef<number | null>(null);
 
@@ -261,15 +263,19 @@ export function useScreenShare() {
     }
   }, []);
 
-  const publishMqtt = useCallback((topic: string, data: Record<string, unknown>) => {
+  const publishMqtt = useCallback((topic: string, data: Record<string, unknown>, qos: 0 | 1 = 1) => {
     const client = mqttRef.current;
     if (client && client.connected) {
-      client.publish(topic, JSON.stringify(data), { qos: 1 });
+      client.publish(topic, JSON.stringify(data), { qos });
     }
   }, []);
 
   const cleanupMqttSession = useCallback(() => {
     clearJoinTimers();
+    if (syncPublishTimerRef.current !== null) {
+      window.clearTimeout(syncPublishTimerRef.current);
+      syncPublishTimerRef.current = null;
+    }
     const client = mqttRef.current;
     const code = roomCodeRef.current;
 
@@ -361,7 +367,7 @@ export function useScreenShare() {
       }
 
       throw new Error(
-        'Could not connect to public signaling network. Please check your internet connection. (Internet connection check karein — public signaling network se rabta nahi ho saka.)'
+        'Could not connect to public signaling network. Check your internet. (Internet check karein — signaling se rabta nahi hua.)'
       );
     })();
 
@@ -374,11 +380,8 @@ export function useScreenShare() {
   }, []);
 
   // Pre-warm public MQTT connection quietly on page load so status stays "Ready / Tayyar Hai"
-  // and starting/joining a room is instantaneous.
   useEffect(() => {
-    ensureMqttClient().catch(() => {
-      // Silent pre-warm failure; active retry with error reporting runs on user action
-    });
+    ensureMqttClient().catch(() => {});
     return () => {
       if (mqttRef.current) {
         mqttRef.current.end(true);
@@ -386,6 +389,52 @@ export function useScreenShare() {
       }
     };
   }, [ensureMqttClient]);
+
+  const handleSyncIncoming = useCallback((payload: string) => {
+    try {
+      const msg = JSON.parse(payload) as { senderId?: unknown; text?: unknown };
+      if (msg.senderId === syncSenderIdRef.current) return;
+      if (typeof msg.text === 'string') {
+        setSyncedText(msg.text);
+      }
+    } catch {
+      // Ignore malformed sync payload
+    }
+  }, []);
+
+  const sendSyncedText = useCallback(
+    (nextText: string, immediate = false) => {
+      setSyncedText(nextText);
+      const code = roomCodeRef.current;
+      if (!code) return;
+
+      const syncTopic = `${TOPIC_PREFIX}/${code}/sync`;
+      if (syncPublishTimerRef.current !== null) {
+        window.clearTimeout(syncPublishTimerRef.current);
+        syncPublishTimerRef.current = null;
+      }
+
+      const emit = () => {
+        publishMqtt(
+          syncTopic,
+          {
+            senderId: syncSenderIdRef.current,
+            text: nextText,
+            ts: Date.now(),
+          },
+          0
+        );
+      };
+
+      if (immediate) {
+        emit();
+      } else {
+        // Lightweight 70ms coalesce for lag-free typing on 3GB RAM Android phones
+        syncPublishTimerRef.current = window.setTimeout(emit, 70);
+      }
+    },
+    [publishMqtt]
+  );
 
   const syncHostConnectionStatus = useCallback(() => {
     const entries = Array.from(hostPeersRef.current.values());
@@ -437,7 +486,7 @@ export function useScreenShare() {
               await sender.setParameters(params);
             }
           } catch {
-            // Older Android Chrome may reject setParameters — safe to ignore
+            // Safe to ignore on older Android Chrome
           }
         }
       }
@@ -543,7 +592,7 @@ export function useScreenShare() {
         setRemoteStream(null);
         setStatus('disconnected');
         setErrorMessage(
-          'Mobile stopped sharing the screen. (Mobile se screen sharing band kar di gayi hai.)'
+          'Screen sharing stopped by host. (Doosri side se screen share band kar di gayi hai.)'
         );
         return;
       }
@@ -603,7 +652,7 @@ export function useScreenShare() {
             new RTCSessionDescription(msg.sdp as RTCSessionDescriptionInit)
           );
           for (const candidate of entry.pendingCandidates) {
-            await pc.addIceCandidate(new RTCIceCandidate(candidate)).catch(() => {});
+            await entry.pc.addIceCandidate(new RTCIceCandidate(candidate)).catch(() => {});
           }
           entry.pendingCandidates = [];
 
@@ -627,13 +676,53 @@ export function useScreenShare() {
         }
       } catch {
         setErrorMessage(
-          'WebRTC connection failed. Please try reconnecting. (Rabta toot gaya — dobara koshish karein.)'
+          'WebRTC connection failed. Please reconnect. (Rabta toot gaya — dobara koshish karein.)'
         );
         setStatus('error');
       }
     },
     [clearJoinTimers, closeAllPeers, publishMqtt]
   );
+
+  // Single-device local screen capture directly for Mobile-to-AI / PC-to-AI
+  const startAiScreen = useCallback(async () => {
+    setErrorMessage(null);
+    cleanupMqttSession();
+    closeAllPeers();
+    stopLocalTracks();
+    setMode('ai-screen');
+    setStatus('starting');
+
+    try {
+      const stream = await captureScreenStream(qualityRef.current);
+      localStreamRef.current = stream;
+      setLocalStream(stream);
+      setStatus('connected');
+      void requestWakeLock();
+
+      const videoTrack = stream.getVideoTracks()[0];
+      if (videoTrack) {
+        videoTrack.onended = () => {
+          stopAll('home', 'idle');
+        };
+      }
+    } catch (err) {
+      stopLocalTracks();
+      releaseWakeLock();
+      const domName = err instanceof DOMException ? err.name : '';
+      if (domName === 'NotAllowedError' || domName === 'AbortError') {
+        setErrorMessage(
+          'Screen permission cancelled. Tap Share Screen to allow access. (Screen ki ijazat nahi mili.)'
+        );
+        setMode('home');
+        setStatus('idle');
+        return;
+      }
+      setErrorMessage(err instanceof Error ? err.message : 'Could not share screen.');
+      setMode('home');
+      setStatus('error');
+    }
+  }, [cleanupMqttSession, closeAllPeers, releaseWakeLock, requestWakeLock, stopAll, stopLocalTracks]);
 
   const startSharing = useCallback(
     async (selectedQuality?: QualityPreset) => {
@@ -651,7 +740,6 @@ export function useScreenShare() {
       setStatus('starting');
 
       try {
-        // Must call getDisplayMedia immediately inside click gesture for Android Chrome
         const stream = await captureScreenStream(activeQuality);
         localStreamRef.current = stream;
         setLocalStream(stream);
@@ -667,12 +755,17 @@ export function useScreenShare() {
         const client = await ensureMqttClient();
         const code = generateRoomCode();
         const hostTopic = `${TOPIC_PREFIX}/${code}/host`;
+        const syncTopic = `${TOPIC_PREFIX}/${code}/sync`;
 
         roomCodeRef.current = code;
-        activeTopicsRef.current = [hostTopic];
+        activeTopicsRef.current = [hostTopic, syncTopic];
 
         client.removeAllListeners('message');
         client.on('message', (topic, payload) => {
+          if (topic === syncTopic) {
+            handleSyncIncoming(payload.toString());
+            return;
+          }
           if (topic !== hostTopic) return;
           try {
             const msg = JSON.parse(payload.toString()) as Record<string, unknown>;
@@ -683,7 +776,7 @@ export function useScreenShare() {
         });
 
         await new Promise<void>((resolve, reject) => {
-          client.subscribe(hostTopic, { qos: 1 }, (err) => {
+          client.subscribe([hostTopic, syncTopic], { qos: 1 }, (err) => {
             if (err) reject(err);
             else resolve();
           });
@@ -697,7 +790,7 @@ export function useScreenShare() {
         const domName = err instanceof DOMException ? err.name : '';
         if (domName === 'NotAllowedError' || domName === 'AbortError') {
           setErrorMessage(
-            'Screen permission was cancelled. Tap Share Mobile Screen to allow access. (Screen ki ijazat nahi mili — dobara button dabayein.)'
+            'Screen permission was cancelled. Tap Share My Screen to allow access. (Screen ki ijazat nahi mili — dobara button dabayein.)'
           );
           setMode('home');
           setStatus('idle');
@@ -717,6 +810,7 @@ export function useScreenShare() {
       closeAllPeers,
       ensureMqttClient,
       handleHostMessage,
+      handleSyncIncoming,
       releaseWakeLock,
       requestWakeLock,
       stopAll,
@@ -748,13 +842,18 @@ export function useScreenShare() {
         const hostTopic = `${TOPIC_PREFIX}/${code}/host`;
         const viewerTopic = `${TOPIC_PREFIX}/${code}/viewer/${viewerId}`;
         const broadcastTopic = `${TOPIC_PREFIX}/${code}/broadcast`;
+        const syncTopic = `${TOPIC_PREFIX}/${code}/sync`;
 
         roomCodeRef.current = code;
         viewerIdRef.current = viewerId;
-        activeTopicsRef.current = [viewerTopic, broadcastTopic];
+        activeTopicsRef.current = [viewerTopic, broadcastTopic, syncTopic];
 
         client.removeAllListeners('message');
         client.on('message', (topic, payload) => {
+          if (topic === syncTopic) {
+            handleSyncIncoming(payload.toString());
+            return;
+          }
           if (topic !== viewerTopic && topic !== broadcastTopic) return;
           try {
             const msg = JSON.parse(payload.toString()) as Record<string, unknown>;
@@ -765,7 +864,7 @@ export function useScreenShare() {
         });
 
         await new Promise<void>((resolve, reject) => {
-          client.subscribe([viewerTopic, broadcastTopic], { qos: 1 }, (err) => {
+          client.subscribe([viewerTopic, broadcastTopic, syncTopic], { qos: 1 }, (err) => {
             if (err) reject(err);
             else resolve();
           });
@@ -773,28 +872,26 @@ export function useScreenShare() {
 
         publishMqtt(hostTopic, { type: 'join', viewerId });
 
-        // Retry join once in case host subscribed just moments later
         joinRetryTimerRef.current = window.setTimeout(() => {
           if (!viewerPeerRef.current && modeRef.current === 'viewer') {
             publishMqtt(hostTopic, { type: 'join', viewerId });
           }
         }, 2500);
 
-        // If still no WebRTC offer after 10 seconds, inform user clearly
         joinTimeoutTimerRef.current = window.setTimeout(() => {
           if (!viewerPeerRef.current && modeRef.current === 'viewer') {
             setErrorMessage(
-              'Room code not found or mobile is not sharing yet. Check the 6-digit code and try again. (Room code nahi mila ya mobile par sharing shuru nahi hui — code check karein.)'
+              'No live video stream found for this code (Live Typing Sync is still active if both devices are in this room). (Is code par live screen nahi mili — agar sirf typing sync karni hai to neeche Text Pad use karein.)'
             );
-            setStatus('error');
+            setStatus('waiting');
           }
-        }, 10000);
+        }, 9000);
       } catch (err) {
         releaseWakeLock();
         setErrorMessage(
           err instanceof Error
             ? err.message
-            : 'Connection error. Please check your internet. (Internet masla — dobara koshish karein.)'
+            : 'Connection error. Check your internet. (Internet masla — dobara koshish karein.)'
         );
         setStatus('error');
       }
@@ -803,6 +900,7 @@ export function useScreenShare() {
       cleanupMqttSession,
       closeAllPeers,
       ensureMqttClient,
+      handleSyncIncoming,
       handleViewerMessage,
       publishMqtt,
       releaseWakeLock,
@@ -811,11 +909,54 @@ export function useScreenShare() {
     ]
   );
 
-  const openViewerMode = useCallback(() => {
-    setErrorMessage(null);
-    setMode('viewer');
-    setStatus('idle');
-  }, []);
+  // Text-only sync room (connect Mobile & PC clipboard/typing without needing screen capture)
+  const connectSyncRoom = useCallback(
+    async (rawCode?: string) => {
+      const code = rawCode ? rawCode.replace(/\D/g, '').slice(0, 6) : generateRoomCode();
+      if (code.length !== 6) {
+        setErrorMessage('Please enter a 6-digit Room Code. (6 hindson ka Room Code daalein.)');
+        return;
+      }
+
+      setErrorMessage(null);
+      cleanupMqttSession();
+      closeAllPeers();
+      stopLocalTracks();
+      setRemoteStream(null);
+      setRoomCode(code);
+      setMode('sync');
+      setStatus('connecting');
+
+      try {
+        const client = await ensureMqttClient();
+        const syncTopic = `${TOPIC_PREFIX}/${code}/sync`;
+        roomCodeRef.current = code;
+        activeTopicsRef.current = [syncTopic];
+
+        client.removeAllListeners('message');
+        client.on('message', (topic, payload) => {
+          if (topic === syncTopic) {
+            handleSyncIncoming(payload.toString());
+          }
+        });
+
+        await new Promise<void>((resolve, reject) => {
+          client.subscribe(syncTopic, { qos: 1 }, (err) => {
+            if (err) reject(err);
+            else resolve();
+          });
+        });
+
+        setStatus('connected');
+      } catch (err) {
+        setErrorMessage(
+          err instanceof Error ? err.message : 'Could not connect text sync room.'
+        );
+        setStatus('error');
+      }
+    },
+    [cleanupMqttSession, closeAllPeers, ensureMqttClient, handleSyncIncoming, stopLocalTracks]
+  );
 
   const stopSharing = useCallback(() => {
     setErrorMessage(null);
@@ -840,11 +981,14 @@ export function useScreenShare() {
     remoteStream,
     errorMessage,
     quality,
+    syncedText,
     setQuality,
     setErrorMessage,
+    sendSyncedText,
+    startAiScreen,
     startSharing,
     joinRoom,
-    openViewerMode,
+    connectSyncRoom,
     stopSharing,
   };
 }
